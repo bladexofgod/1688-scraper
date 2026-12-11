@@ -1,0 +1,14 @@
+# Dependencies (reinstalled with npm install — see VPS_DEPLOY.md §4)
+node_modules/
+api/node_modules/
+
+# Secrets — NEVER commit
+.env
+api/.env
+
+# Local run state & test outputs (not part of the deploy)
+output/
+.last-live-call
+*.log
+login-qr.png
+slider-dashboard/output/

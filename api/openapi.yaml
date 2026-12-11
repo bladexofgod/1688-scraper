@@ -1,0 +1,337 @@
+openapi: 3.0.3
+info:
+  title: 1688 Scraper API
+  version: 1.0.0
+  description: |
+    RapidAPI-style read-only REST API on top of free open-source 1688-cli
+    (v0.1.47) for Lucky Original Export. No paid 1688 API needed.
+    Auth: X-API-Key header on all /v1/* routes. Rate limit 30 req/min per key.
+    Live mode needs a QR login + a network that can reach 1688.com;
+    mock mode (MOCK_1688=1) returns sample data. Reviews come from a live Playwright probe of the offer page.
+servers:
+  - url: http://localhost:3000
+    description: Local dev
+  - url: https://<your-railway-or-vps-host>
+    description: Deployed host (Railway / Render / Fly.io / VPS — NOT Vercel serverless)
+tags:
+  - name: health
+  - name: search
+  - name: offers
+  - name: suppliers
+  - name: research
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+  parameters:
+    MaxParam:
+      name: max
+      in: query
+      schema: { type: integer, default: 20 }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [ok, code, message]
+      properties:
+        ok: { type: boolean, example: false }
+        code: { type: string, example: NETWORK_ERROR }
+        message: { type: string }
+        details: { type: object, nullable: true }
+    SuccessEnvelope:
+      type: object
+      required: [ok, mock, data]
+      properties:
+        ok: { type: boolean, example: true }
+        mock: { type: boolean, example: true }
+        data: { type: object }
+    Offer:
+      type: object
+      properties:
+        offerId: { type: string, example: '628196518518' }
+        title: { type: string }
+        image: { type: string, format: uri }
+        images: { type: array, items: { type: string, format: uri } }
+        price: { type: number, example: 58.5 }
+        priceTiers:
+          type: array
+          items:
+            type: object
+            properties:
+              minQty: { type: integer }
+              price: { type: number }
+        moq: { type: integer, example: 2 }
+        currency: { type: string, example: CNY }
+        orderCount: { type: integer }
+        repurchaseRate: { type: number }
+        attributes: { type: object }
+        packageInfo: { type: object }
+        skus:
+          type: array
+          items:
+            type: object
+            properties:
+              skuId: { type: string }
+              spec: { type: string }
+              price: { type: number }
+        supplier: { $ref: '#/components/schemas/Supplier' }
+    Supplier:
+      type: object
+      properties:
+        companyName: { type: string }
+        memberId: { type: string }
+        shopUrl: { type: string, format: uri }
+        location: { type: string }
+        serviceYears: { type: integer }
+        factoryVerified: { type: boolean }
+        superFactory: { type: boolean }
+        repeatRate: { type: number }
+        responseRate: { type: number }
+        orders90d: { type: integer }
+        amount90d: { type: number }
+        score: { type: integer }
+security:
+  - ApiKeyAuth: []
+paths:
+  /health:
+    get:
+      tags: [health]
+      summary: Health check (no auth)
+      security: []
+      responses:
+        '200':
+          description: Server status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, example: true }
+                  version: { type: string, example: 1.0.0 }
+                  mode: { type: string, enum: [live, mock] }
+                  logged_in: { type: boolean }
+                  reachable_1688: { type: boolean, nullable: true, description: 'null until a live call has been tried in this run' }
+                  last_probe: { type: string, nullable: true }
+                  last_error: { type: string, nullable: true }
+  /v1/search:
+    get:
+      tags: [search]
+      summary: Keyword product search with filters and sorting
+      parameters:
+        - name: keyword
+          in: query
+          required: true
+          schema: { type: string, example: '牛仔夹克' }
+        - $ref: '#/components/parameters/MaxParam'
+        - name: sort
+          in: query
+          description: Defaults to relevance. best-selling returned price/supplier/orderCount as null in the 2026-12-10 live test.
+          schema: { type: string, enum: [relevance, best-selling, price-asc, price-desc], default: relevance }
+        - name: price_min
+          in: query
+          schema: { type: number }
+        - name: price_max
+          in: query
+          schema: { type: number }
+        - name: province
+          in: query
+          schema: { type: string }
+        - name: city
+          in: query
+          schema: { type: string }
+        - name: verified
+          in: query
+          schema: { type: string, enum: [any, factory, business, super-factory] }
+        - name: min_turnover
+          in: query
+          schema: { type: number }
+        - name: exclude_ads
+          in: query
+          schema: { type: string, enum: ['1', 'true'] }
+      responses:
+        '200':
+          description: Search results
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          keyword: { type: string }
+                          total: { type: integer }
+                          offers: { type: array, items: { $ref: '#/components/schemas/Offer' } }
+        '400': { description: Missing/invalid parameter, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '401': { description: Missing/invalid X-API-Key, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '429': { description: Rate limited, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '502': { description: '1688 unreachable (NETWORK_ERROR) or other upstream failure', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '503': { description: Not logged in to 1688 on the host, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/image-search:
+    post:
+      tags: [search]
+      summary: Search by image (multipart file `image` max 10MB, or JSON image_url)
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                image: { type: string, format: binary }
+                max: { type: integer }
+          application/json:
+            schema:
+              type: object
+              properties:
+                image_url: { type: string, format: uri }
+                max: { type: integer }
+      responses:
+        '200': { description: Visually similar listings, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '400': { description: No image supplied, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '401': { description: Missing/invalid X-API-Key, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '413': { description: Image over 10 MB, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '502': { description: '1688 unreachable (NETWORK_ERROR)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/offer/{id}:
+    get:
+      tags: [offers]
+      summary: One offer detail (priceTiers, attributes, packageInfo, SKUs)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, example: '628196518518' }
+      responses:
+        '200': { description: Offer detail, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '400': { description: Invalid offer id, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '502': { description: '1688 unreachable (NETWORK_ERROR)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/offers:
+    get:
+      tags: [offers]
+      summary: Batch offer detail
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          schema: { type: string, example: '628196518518,967417789506' }
+      responses:
+        '200': { description: Batch offers, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '400': { description: Missing/invalid ids, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '502': { description: '1688 unreachable (NETWORK_ERROR)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/offers/{id}/compare:
+    get:
+      tags: [offers]
+      summary: Compare two or more offers
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, example: '628196518518' }
+        - name: with
+          in: query
+          required: true
+          schema: { type: string, example: '967417789506' }
+      responses:
+        '200': { description: Comparison, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '400': { description: Missing/invalid ids, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/suppliers/search:
+    get:
+      tags: [suppliers]
+      summary: Supplier / factory search
+      parameters:
+        - name: keyword
+          in: query
+          required: true
+          schema: { type: string, example: '牛仔夹克' }
+        - $ref: '#/components/parameters/MaxParam'
+        - name: factory_only
+          in: query
+          schema: { type: string, enum: ['1', 'true'] }
+        - name: province
+          in: query
+          schema: { type: string }
+        - name: city
+          in: query
+          schema: { type: string }
+        - name: min_years
+          in: query
+          schema: { type: number }
+        - name: min_repeat_rate
+          in: query
+          schema: { type: number }
+        - name: min_response_rate
+          in: query
+          schema: { type: number }
+      responses:
+        '200': { description: Suppliers, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '400': { description: Missing/invalid parameter, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '502': { description: '1688 unreachable (NETWORK_ERROR)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/suppliers/{id}:
+    get:
+      tags: [suppliers]
+      summary: Inspect one supplier by offerId or b2b-* memberId
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, example: 'b2b-sample-denimworks' }
+      responses:
+        '200': { description: Supplier detail, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '502': { description: '1688 unreachable (NETWORK_ERROR)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/research:
+    get:
+      tags: [research]
+      summary: Multi-keyword research (slow in live mode, up to 300s)
+      parameters:
+        - name: keywords
+          in: query
+          required: true
+          schema: { type: string, example: '牛仔夹克,牛仔外套' }
+        - name: max_per_query
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [relevance, best-selling, price-asc, price-desc] }
+        - name: price_min
+          in: query
+          schema: { type: number }
+        - name: price_max
+          in: query
+          schema: { type: number }
+        - name: enrich
+          in: query
+          schema: { type: string, example: 'top:5' }
+      responses:
+        '200': { description: Research dataset, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '400': { description: Missing keywords, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '429': { description: 'Too soon — live calls must be 60s apart (TOO_SOON)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '502': { description: '1688 unreachable (NETWORK_ERROR)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '503': { description: 'Daemon paused for risk control (DAEMON_PAUSED)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/reviews/{offerId}:
+    get:
+      tags: [offers]
+      summary: Product reviews via live probe (slow, ~60-90s; never faked)
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema: { type: string, example: '628196518518' }
+      responses:
+        '200': { description: Review data (rating, reviewCount, reviews list), content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '502': { description: 'Reviews probe failed (risk control / login redirect)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /v1/catalog:
+    get:
+      tags: [search]
+      summary: Systematic catalog access by keyword (not a bulk dump of all of 1688)
+      parameters:
+        - name: keyword
+          in: query
+          required: true
+          schema: { type: string, example: '牛仔夹克' }
+        - $ref: '#/components/parameters/MaxParam'
+      responses:
+        '200': { description: Search results for the keyword, content: { application/json: { schema: { $ref: '#/components/schemas/SuccessEnvelope' } } } }
+        '400': { description: Missing keyword, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
